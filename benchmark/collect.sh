@@ -1,42 +1,81 @@
 #!/bin/bash
-# Pulls the benchmark reports from GCS and prints one table.
+# Pulls the run reports from GCS and prints one table.
 #
-#   ./benchmark/collect.sh <bucket-name>
+#   ./benchmark/collect.sh <bucket-name> [prefix]
+#
+# The prefix is "benchmark" for the eight-case benchmark and "sweep" for the
+# full run. It must match the PREFIX in the job spec.
 set -euo pipefail
 
-BUCKET="${1:?usage: collect.sh <bucket-name>}"
+BUCKET="${1:?usage: collect.sh <bucket-name> [prefix]}"
+PREFIX="${2:-sweep}"
 TMP=$(mktemp -d)
+trap 'rm -rf "${TMP}"' EXIT
 
-gcloud storage cp "gs://${BUCKET}/benchmark/results/timing_*.txt" "${TMP}/" 2>/dev/null \
-  || { echo "No reports yet in gs://${BUCKET}/benchmark/results/"; exit 1; }
+# How many cases the run should produce, so the table shows progress and not
+# just the cases that happen to have finished.
+if [ "${PREFIX}" = "sweep" ]; then
+  WANT="$(wc -l < benchmark/cases.txt | tr -d ' ')"
+else
+  WANT="$(wc -l < benchmark/cases_benchmark.txt | tr -d ' ')"
+fi
 
-printf '%-4s %-8s %-7s %-6s %-10s %-9s %-8s\n' \
-  IDX DL THETA EXIT RUN_HOURS VCPU_HRS RSS_GB
-printf '%.0s-' {1..60}; echo
+gcloud storage cp "gs://${BUCKET}/${PREFIX}/results/timing_*.txt" "${TMP}/" 2>/dev/null \
+  || { echo "No reports yet in gs://${BUCKET}/${PREFIX}/results/"; exit 1; }
 
-awk '
-  FNR == 1 { idx=dl=th=ex=rh=vh=rss="" }
-  /^task_index/   { idx = $2 }
-  /^dl_mpc/       { dl  = $2 }
-  /^theta_jn_rad/ { th  = $2 }
-  /^exit_code/    { ex  = $2 }
-  /^run_hours/    { rh  = $2 }
-  /^vcpu_hours/   { vh  = $2 }
-  /^peak_rss_gb/  { rss = $2 }
-  ENDFILE {
-    if (idx != "")
-      printf "%-4s %-8.1f %-7.2f %-6s %-10s %-9s %-8s\n", idx, dl, th, ex, rh, vh, rss
-    total += vh; n++
-    if (rh+0 > max) max = rh+0
-  }
-  END {
-    printf "%.0s-", 1; print ""
-    printf "cases %d   mean %.2f vCPU-hr   slowest %.2f h\n", n, (n ? total/n : 0), max
-    printf "projected sweep: %.0f vCPU-hr for 100 cases\n", (n ? total/n : 0) * 100
-    printf "  on-demand @ $0.041/vCPU-hr: $%.0f\n", (n ? total/n : 0) * 100 * 0.041
-    printf "  spot      @ $0.013/vCPU-hr: $%.0f  (x1.5 retry allowance: $%.0f)\n", \
-           (n ? total/n : 0) * 100 * 0.013, (n ? total/n : 0) * 100 * 0.013 * 1.5
-  }
-' "${TMP}"/timing_*.txt
+# This was an awk script. It used ENDFILE, which is a gawk extension, so the
+# BSD awk on macOS printed an empty table and no error. Python is on every
+# machine that runs this repository, so use it.
+python3 - "${TMP}" "${WANT}" <<'PY'
+import glob, os, sys
 
-rm -rf "${TMP}"
+tmp, want = sys.argv[1], int(sys.argv[2])
+rate = 0.042  # on-demand t2d, US dollars per vCPU hour. Verify before quoting.
+
+rows = []
+for path in sorted(glob.glob(os.path.join(tmp, "timing_*.txt"))):
+    rec = {}
+    for line in open(path):
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            rec[parts[0]] = parts[1].strip()
+    if "task_index" in rec:
+        rows.append(rec)
+
+rows.sort(key=lambda r: int(r["task_index"]))
+
+head = f"{'IDX':<4} {'DL':>8} {'THETA':>7} {'EXIT':>5} {'HOURS':>7} {'VCPU_HR':>8} {'RSS_GB':>7}"
+print(head)
+print("-" * len(head))
+
+total = 0.0
+slowest = 0.0
+failed = 0
+for r in rows:
+    vcpu = float(r.get("vcpu_hours", 0) or 0)
+    hours = float(r.get("run_hours", 0) or 0)
+    code = r.get("exit_code", "?")
+    total += vcpu
+    slowest = max(slowest, hours)
+    if code not in ("0", "?"):
+        failed += 1
+    print(
+        f"{r['task_index']:<4} {float(r.get('dl_mpc', 0)):>8.1f} "
+        f"{float(r.get('theta_jn_rad', 0)):>7.4f} {code:>5} "
+        f"{hours:>7.2f} {vcpu:>8.2f} {float(r.get('peak_rss_gb', 0)):>7.2f}"
+    )
+
+n = len(rows)
+mean = total / n if n else 0.0
+print("-" * len(head))
+print(f"cases    {n} of {want} finished, {failed} with a non-zero exit code")
+print(f"compute  {total:.0f} vCPU hours so far, {mean:.2f} mean, {slowest:.2f} h slowest")
+print(f"cost     ${total * rate:.2f} so far at ${rate}/vCPU hour")
+if n and n < want:
+    print(f"project  {mean * want:.0f} vCPU hours total, ${mean * want * rate:.2f}")
+
+if failed:
+    print()
+    print("Check the stdout log of any failed case:")
+    print(f"  gcloud storage cat gs://BUCKET/PREFIX/results/stdout_<run_id>.log")
+PY
