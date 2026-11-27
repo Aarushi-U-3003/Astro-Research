@@ -1,34 +1,37 @@
 #!/bin/bash
 # Runs one Phase 2 case on a Batch VM and records how long it takes.
 #
-# Batch sets BATCH_TASK_INDEX. That index selects a case from CASES below.
-# Required environment variables (the Batch bootstrap sets BUCKET and NPOOL):
+# Batch sets BATCH_TASK_INDEX. That index selects a line from cases.txt, which
+# the submit script uploads next to this file. Each line holds one case:
+#
+#   <luminosity_distance_mpc> <theta_jn_rad>
+#
+# cases.txt comes from benchmark/snr_grid.py, so the grid, the SNR contour and
+# the run all read from one source. Nothing is hardcoded here.
+#
+# Required environment variables (the Batch bootstrap sets these):
 #   BUCKET  GCS bucket name, with no gs:// prefix
 #   NPOOL   dynesty pool workers per case
+#   PREFIX  object prefix inside the bucket, for example "sweep"
 set -euo pipefail
 
-# Eight points spanning the 10x10 grid. The first four are the corners, so the
-# spread between the loudest case (near, face-on) and the quietest one (far,
-# edge-on) is measured, not assumed. The rest sample the interior.
-CASES=(
-  "50.0            0.0"                # 0  nearest, face-on   -> loudest
-  "50.0            1.57"               # 1  nearest, edge-on
-  "200.0           0.0"                # 2  farthest, face-on
-  "200.0           1.57"               # 3  farthest, edge-on  -> quietest
-  "116.666666666667 0.697777777777778" # 4  grid midpoint
-  "83.333333333333  0.348888888888889" # 5
-  "150.0            1.046666666666667" # 6
-  "100.0            1.395555555555556" # 7
-)
+PREFIX="${PREFIX:-benchmark}"
+IDX="${BATCH_TASK_INDEX:-0}"
 
-IDX="${BATCH_TASK_INDEX:-4}"
-read -r DL THETA <<< "${CASES[${IDX}]}"
+gcloud storage cp "gs://${BUCKET}/${PREFIX}/cases.txt" "/tmp/cases_${IDX}.txt"
+read -r DL THETA <<< "$(sed -n "$((IDX + 1))p" "/tmp/cases_${IDX}.txt")"
+
+if [ -z "${DL:-}" ] || [ -z "${THETA:-}" ]; then
+  echo "STOP: no case on line $((IDX + 1)) of cases.txt" >&2
+  exit 1
+fi
 
 # Truncate the distance, do not round it. The sampler names its output with
 # Python's int(), which truncates, so %.0f here would disagree with the outdir.
 RUN_ID="t${IDX}_dl${DL%%.*}_th$(printf '%.2f' "${THETA}")_npool${NPOOL}"
 WORK=/opt/bench
 REPORT=/tmp/timing_${RUN_ID}.txt
+CKPT="gs://${BUCKET}/${PREFIX}/checkpoints/${RUN_ID}"
 
 stamp() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] task ${IDX}: $*"; }
 
@@ -94,11 +97,23 @@ flock -u 9
 source "${VENV}/bin/activate"
 stamp "packages ready"
 
-# The payload holds bilby_cbc_param_estimation.py and the distance
-# marginalization lookup table. Shipping the lookup avoids rebuilding it, which
-# would otherwise land inside the measured window.
-gcloud storage cp "gs://${BUCKET}/benchmark/payload.tar.gz" "/tmp/payload_${IDX}.tar.gz"
+# The payload holds bilby_cbc_param_estimation.py. The distance marginalization
+# lookup table is no longer shipped: distance_marginalization is False, so
+# bilby never reads it, and the cached copy was built for the default 100-5000
+# Mpc prior rather than the 10-500 Mpc prior this study uses.
+gcloud storage cp "gs://${BUCKET}/${PREFIX}/payload.tar.gz" "/tmp/payload_${IDX}.tar.gz"
 tar -xzf "/tmp/payload_${IDX}.tar.gz" -C "${WORK}"
+
+# Resume. RUN_ID depends only on the task index and the case, so a retry of
+# this task reads back the checkpoint its earlier attempt wrote. bilby then
+# restarts from the last saved state instead of from iteration zero. The first
+# attempt finds nothing here, which is why the failure is ignored.
+mkdir -p "${WORK}/Phase2"
+if gcloud storage rsync -r "${CKPT}" "${WORK}/Phase2" 2>/dev/null; then
+  stamp "restored a checkpoint from ${CKPT}"
+else
+  stamp "no checkpoint to restore, starting from the beginning"
+fi
 
 SETUP_END=$(date +%s)
 SETUP_SECONDS=$((SETUP_END - SETUP_START))
@@ -123,6 +138,22 @@ stamp "setup done in ${SETUP_SECONDS} s"
 stamp "sampler starts"
 RUN_START=$(date +%s)
 
+# Checkpoint sync. The first benchmark uploaded Phase2/ only after the sampler
+# exited, so the seven tasks that hit maxRunDuration left nothing behind and
+# 40 hours of work was lost. bilby checkpoints every check_point_delta_t
+# seconds, so copy the directory out while the run is still going. A killed or
+# preempted task can then resume from the last checkpoint instead of restarting.
+(
+  while true; do
+    sleep 600
+    if [ -d "${WORK}/Phase2" ]; then
+      gcloud storage rsync -r "${WORK}/Phase2" "${CKPT}" > /dev/null 2>&1 || true
+    fi
+  done
+) &
+SYNC_PID=$!
+trap 'kill "${SYNC_PID}" 2>/dev/null || true' EXIT
+
 # /usr/bin/time -v gives wall clock and peak RSS. Peak RSS decides how many
 # tasks fit on one VM in the sweep, so it is the second number we need.
 set +e
@@ -135,6 +166,10 @@ set -e
 
 RUN_END=$(date +%s)
 RUN_SECONDS=$((RUN_END - RUN_START))
+
+kill "${SYNC_PID}" 2>/dev/null || true
+trap - EXIT
+
 stamp "sampler finished in ${RUN_SECONDS} s with exit code ${EXIT_CODE}"
 
 PEAK_RSS_KB=$(awk -F': ' '/Maximum resident set size/ {print $2}' \
@@ -153,15 +188,15 @@ PEAK_RSS_KB=$(awk -F': ' '/Maximum resident set size/ {print $2}' \
 # ------------------------------------------------------------------- results
 # Upload after the clock stops, so transfer time never enters the measurement.
 stamp "uploading"
-gcloud storage cp "${REPORT}"                 "gs://${BUCKET}/benchmark/results/" || true
-gcloud storage cp "/tmp/time_${RUN_ID}.txt"   "gs://${BUCKET}/benchmark/results/" || true
-gcloud storage cp "/tmp/stdout_${RUN_ID}.log" "gs://${BUCKET}/benchmark/results/" || true
+gcloud storage cp "${REPORT}"                 "gs://${BUCKET}/${PREFIX}/results/" || true
+gcloud storage cp "/tmp/time_${RUN_ID}.txt"   "gs://${BUCKET}/${PREFIX}/results/" || true
+gcloud storage cp "/tmp/stdout_${RUN_ID}.log" "gs://${BUCKET}/${PREFIX}/results/" || true
 if [ -d "${WORK}/Phase2" ]; then
-  gcloud storage cp -r "${WORK}/Phase2" "gs://${BUCKET}/benchmark/results/" || true
+  gcloud storage cp -r "${WORK}/Phase2" "gs://${BUCKET}/${PREFIX}/results/" || true
 fi
 
-echo "============ BENCHMARK REPORT task ${IDX} ============"
+echo "============ CASE REPORT task ${IDX} ============"
 cat "${REPORT}"
-echo "======================================================"
+echo "================================================="
 
 exit "${EXIT_CODE}"

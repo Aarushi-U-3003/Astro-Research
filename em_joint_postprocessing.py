@@ -54,7 +54,7 @@ def run_pipeline(true_dl, true_thetajn, n_seeds=10, ess_threshold=30):
 
   case_no = f"dl_{int(true_dl)}_th_{true_thetajn:.2f}"
   case_no2 = f"dl{int(true_dl)}_th{true_thetajn:.2f}"
-  gw_results = bilby.result.read_in_result(filename=f"Phase2/outdir_{case_no}_rslice/{case_no2}_result.json")
+  gw_results = bilby.result.read_in_result(filename=f"Phase2/outdir_{case_no}/{case_no2}_result.json")
   num_samples = len(gw_results.posterior)
 
   dl_array = thetajn_array = None  # same across seeds -- captured once below

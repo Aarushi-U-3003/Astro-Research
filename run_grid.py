@@ -1,52 +1,80 @@
-import numpy as np
-import subprocess
+"""
+Local driver for the Phase 2 grid sweep.
 
-'''
-# 1. Define your two arrays
-distances = np.linspace(50.0, 200.0, 10)  # 10 steps from 50 to 200 Mpc
-thetas = np.linspace(0.0, 1.57, 10)       # 10 steps from 0 to pi/2 rad
+Runs the 10x10 grid of cases through bilby_cbc_param_estimation.py, a few at a
+time. The cloud sweep uses benchmark/run_case.sh instead, but both must use the
+same grid, so keep THETAS and DISTANCES in step with benchmark/snr_grid.py.
 
-total_runs = len(distances) * len(thetas)
-current_run = 1
-
-# 2. Loop through the grid
-for d in distances:
-    for t in thetas:
-        print(f"--- Starting Run {current_run}/{total_runs} | dL: {d:.1f}, Theta: {t:.2f} ---")
-        
-        # This acts like you typing "python main_run.py --dl 50 --theta 0.0" in the terminal
-        subprocess.run([
-            "python", "bilby_cbc_param_estimation.py", 
-            "--dl", str(d), 
-            "--theta", str(t)
-        ])
-        
-        current_run += 1
-
-print("10x10 Grid Sweep Complete!")
-'''
-
-import subprocess
+    python run_grid.py [--max-concurrent 3] [--npool 1]
+"""
+import argparse
 import itertools
+import os
+import subprocess
+import sys
 import time
 
-distances = np.linspace(50.0, 200.0, 10)
-thetas = np.linspace(0.0, 1.57, 10)  
-cases = list(itertools.product(distances, thetas))
+import numpy as np
 
-max_concurrent = 3
-running = []
+DISTANCES = np.linspace(50.0, 200.0, 10)
 
-for dl, theta in cases:
-    while len(running) >= max_concurrent:
-        running = [p for p in running if p.poll() is None]  # drop finished
-        time.sleep(10)
-    logfile = open(f"logs/dl{int(dl)}_th{theta:.2f}.log", "w")
-    p = subprocess.Popen(
-        ["python", "bilby_cbc_param_estimation.py", "--dl", str(dl), "--theta", str(theta)],
-        stdout=logfile, stderr=subprocess.STDOUT
-    )
-    running.append(p)
+# The grid starts at 0.1745 rad (10 degrees), not 0.0.
+#
+# The theta_jn prior is Sine, whose density is sin(theta)/2. That is exactly
+# zero at theta = 0, so an injection at 0.0 sits where the posterior must
+# vanish. In the unit cube dynesty samples, u = (1 - cos(theta)) / 2, so
+# theta = 0 maps to u = 0, the cube wall. Proposals that cross the wall are
+# discarded, which drives the acceptance rate toward zero and the chain length
+# toward the maxmcmc cap.
+#
+# 10 degrees is still inside a short gamma-ray burst jet, whose half-opening
+# angle is 6 to 17 degrees, so the face-on physics the study needs is kept.
+THETAS = np.linspace(0.1745, 1.5708, 10)
 
-for p in running:
-    p.wait()
+LOG_DIR = "logs"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--max-concurrent", type=int, default=3)
+    parser.add_argument("--npool", type=int, default=1)
+    args = parser.parse_args()
+
+    # bilby does not create this, and an open() on a missing directory killed
+    # the sweep on the first case.
+    os.makedirs(LOG_DIR, exist_ok=True)
+
+    cases = list(itertools.product(DISTANCES, THETAS))
+    print(f"{len(cases)} cases, {args.max_concurrent} at a time, npool={args.npool}")
+
+    running = []
+    for dl, theta in cases:
+        while len(running) >= args.max_concurrent:
+            running = [p for p in running if p.poll() is None]
+            time.sleep(10)
+
+        path = os.path.join(LOG_DIR, f"dl{int(dl)}_th{theta:.2f}.log")
+        logfile = open(path, "w")
+        print(f"start dl={dl:.1f} theta={theta:.4f} -> {path}")
+        running.append(
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "bilby_cbc_param_estimation.py",
+                    "--dl", str(dl),
+                    "--theta", str(theta),
+                    "--npool", str(args.npool),
+                ],
+                stdout=logfile,
+                stderr=subprocess.STDOUT,
+            )
+        )
+
+    for p in running:
+        p.wait()
+
+    print("grid sweep complete")
+
+
+if __name__ == "__main__":
+    main()

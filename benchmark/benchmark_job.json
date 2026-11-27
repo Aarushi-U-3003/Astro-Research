@@ -14,13 +14,14 @@
         "environment": {
           "variables": {
             "BUCKET": "__BUCKET__",
-            "NPOOL": "1"
+            "NPOOL": "1",
+            "PREFIX": "benchmark"
           }
         },
         "runnables": [
           {
             "script": {
-              "text": "#!/bin/bash\nset -euo pipefail\ngcloud storage cp \"gs://${BUCKET}/benchmark/run_case.sh\" \"/tmp/run_case_${BATCH_TASK_INDEX}.sh\"\nchmod +x \"/tmp/run_case_${BATCH_TASK_INDEX}.sh\"\nexec \"/tmp/run_case_${BATCH_TASK_INDEX}.sh\"\n"
+              "text": "#!/bin/bash\nset -euo pipefail\ngcloud storage cp \"gs://${BUCKET}/${PREFIX}/run_case.sh\" \"/tmp/run_case_${BATCH_TASK_INDEX}.sh\"\nchmod +x \"/tmp/run_case_${BATCH_TASK_INDEX}.sh\"\nexec \"/tmp/run_case_${BATCH_TASK_INDEX}.sh\"\n"
             }
           }
         ]
