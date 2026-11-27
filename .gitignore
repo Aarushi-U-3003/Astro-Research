@@ -1,0 +1,11 @@
+# Local virtual environments. The old .venv/ is already tracked; do not add more.
+.venv312/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Sampler output and local run logs
+Phase2/
+Phase2_results/
+logs/

@@ -16,9 +16,35 @@ if [ -z "${PROJECT}" ] || [ "${PROJECT}" = "(unset)" ]; then
   exit 1
 fi
 
-echo "project ${PROJECT}"
-echo "bucket  gs://${BUCKET}"
-echo "job     ${JOB}"
+ACCOUNT="$(gcloud config get-value account 2>/dev/null)"
+
+cat <<EOF
+
+  account   ${ACCOUNT}
+  project   ${PROJECT}
+  bucket    gs://${BUCKET}
+  region    ${REGION}
+  job       ${JOB}
+  machine   t2d-standard-8, 8 tasks at npool=1, on-demand
+  estimate  about \$2.30 at 7 hours, about \$10 if cases run long
+
+EOF
+
+# This research is self funded. Billing it to an employer project by accident
+# is the one mistake that cannot be undone after the fact, so confirm first.
+case "${ACCOUNT}" in
+  *paloaltonetworks.com|*panwil2.com)
+    echo "STOP: ${ACCOUNT} is a work account. Use the personal one:" >&2
+    echo "  export CLOUDSDK_CORE_ACCOUNT=umbs.sairam@gmail.com" >&2
+    exit 1
+    ;;
+esac
+
+read -r -p "Submit and start billing this project? [y/N] " REPLY
+case "${REPLY}" in
+  [Yy]) ;;
+  *) echo "aborted"; exit 1 ;;
+esac
 
 # 0. APIs. Harmless if they are already on. This is slow the first time.
 gcloud services enable \
@@ -33,13 +59,40 @@ gcloud storage buckets create "gs://${BUCKET}" \
   --project="${PROJECT}" --location="${REGION}" 2>/dev/null \
   || echo "bucket already exists, reusing it"
 
-# 2. Payload: the sampler script plus the distance marginalization lookup.
-tar -czf /tmp/payload.tar.gz \
-  bilby_cbc_param_estimation.py \
-  .distance_marginalization_lookup.npz
+# 2. Payload: the sampler script. The distance marginalization lookup table is
+# not shipped; distance_marginalization is False, and the cached table was
+# built for the wrong distance prior anyway.
+tar -czf /tmp/payload.tar.gz bilby_cbc_param_estimation.py
 
-gcloud storage cp /tmp/payload.tar.gz   "gs://${BUCKET}/benchmark/payload.tar.gz"
-gcloud storage cp benchmark/run_case.sh "gs://${BUCKET}/benchmark/run_case.sh"
+# The first benchmark ran with settings that did not match the committed file.
+# The result recorded distance_marginalization=False while HEAD said True, so
+# 40 hours measured something nobody chose. Show what is actually going up, and
+# refuse to submit from a dirty working tree.
+if ! git diff --quiet -- bilby_cbc_param_estimation.py; then
+  echo "STOP: bilby_cbc_param_estimation.py has uncommitted changes." >&2
+  echo "Commit or stash them, so the run matches a known revision." >&2
+  exit 1
+fi
+
+echo
+echo "  payload revision  $(git rev-parse --short HEAD) bilby_cbc_param_estimation.py"
+echo "  payload settings"
+tar -xzOf /tmp/payload.tar.gz bilby_cbc_param_estimation.py \
+  | grep -nE "sample=|naccept=|nlive=|dlogz=|_marginalization=" \
+  | sed 's/^/    /'
+echo
+
+read -r -p "Do these settings match what you intend to run? [y/N] " REPLY
+case "${REPLY}" in
+  [Yy]) ;;
+  *) echo "aborted"; exit 1 ;;
+esac
+
+gcloud storage cp /tmp/payload.tar.gz          "gs://${BUCKET}/benchmark/payload.tar.gz"
+gcloud storage cp benchmark/run_case.sh       "gs://${BUCKET}/benchmark/run_case.sh"
+# run_case.sh reads its case list from cases.txt. The benchmark uses its own
+# eight-point list, not the 74-cell sweep list.
+gcloud storage cp benchmark/cases_benchmark.txt "gs://${BUCKET}/benchmark/cases.txt"
 
 # 3. Let the default compute service account read and write the bucket.
 SA="$(gcloud projects describe "${PROJECT}" \
