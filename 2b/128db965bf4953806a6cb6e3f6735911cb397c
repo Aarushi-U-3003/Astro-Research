@@ -1,0 +1,27 @@
+bilby_cbc_param_estimation.py
+  s_6e3aa6f49a6ff0::t_0f89d6a16a618f 226-233
+benchmark/collect.sh
+  s_6e3aa6f49a6ff0::t_d6518fe6c56ed3 2,4-7,10-11,23-24
+  s_6e3aa6f49a6ff0::t_f80b037e146b8d 15-22
+  s_6e3aa6f49a6ff0::t_6402b83dfc2e76 13,26-75,77-81
+  s_6e3aa6f49a6ff0::t_1495f85afde7d6 14
+  s_6e3aa6f49a6ff0::t_c8e233babf93df 25
+em_joint_postprocessing.py
+  s_6e3aa6f49a6ff0::t_ca09e3aaa7396f 118-121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "2b128db965bf4953806a6cb6e3f6735911cb397c",
+  "prompts": {},
+  "sessions": {
+    "s_6e3aa6f49a6ff0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b338e534-211a-4395-b21c-072d1609560b",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Aarushi <aarushilu3003@gmail.com>"
+    }
+  }
+}
