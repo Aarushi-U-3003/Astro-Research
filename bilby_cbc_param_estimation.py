@@ -223,4 +223,11 @@ if __name__ == '__main__':
         outdir=f"Phase2/outdir_dl_{int(true_dl)}_th_{true_theta:.2f}"
     )
     
-    result.plot_corner()
+    # The corner plot is the last thing the script does, and the result JSON is
+    # already on disk by this point. A plotting failure must not mark the whole
+    # case as failed, because Batch would then retry a run that already
+    # succeeded. Report the failure and exit cleanly.
+    try:
+        result.plot_corner()
+    except Exception as error:  # noqa: BLE001
+        print(f"corner plot failed, the result is still saved: {error}")

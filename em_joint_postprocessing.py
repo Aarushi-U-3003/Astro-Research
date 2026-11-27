@@ -115,4 +115,7 @@ def run_pipeline(true_dl, true_thetajn, n_seeds=10, ess_threshold=30):
 
 
 if __name__ == "__main__":
-  run_pipeline(true_dl=50, true_thetajn=0.0)
+  # theta_jn = 0.0 is no longer in the grid, so Phase2/outdir_dl_50_th_0.00/
+  # does not exist. The grid now starts at 0.1745 rad. See benchmark/cases.txt
+  # for the full list of cells the sweep produced.
+  run_pipeline(true_dl=50, true_thetajn=0.1745)
