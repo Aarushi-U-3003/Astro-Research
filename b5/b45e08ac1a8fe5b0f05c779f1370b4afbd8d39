@@ -1,0 +1,24 @@
+PHASE2_SWEEP_PLAN.md
+  s_6e3aa6f49a6ff0::t_d0c8f4c8410707 229
+benchmark/submit_sweep.sh
+  s_6e3aa6f49a6ff0::t_d0c8f4c8410707 82
+  s_6e3aa6f49a6ff0::t_d3fb1a577d6831 177-180,183-184,186,191
+benchmark/submit.sh
+  s_6e3aa6f49a6ff0::t_d0c8f4c8410707 38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "b5b45e08ac1a8fe5b0f05c779f1370b4afbd8d39",
+  "prompts": {},
+  "sessions": {
+    "s_6e3aa6f49a6ff0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b338e534-211a-4395-b21c-072d1609560b",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Aarushi <aarushilu3003@gmail.com>"
+    }
+  }
+}
