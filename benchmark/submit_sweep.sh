@@ -6,14 +6,24 @@
 # Run it from the repository root. benchmark/snr_grid.py must have written
 # benchmark/cases.txt first, because the task count in sweep_job.json has to
 # match the number of lines in that file.
+#
+# SMOKE=1 submits task 0 only, on one small VM. Use it to prove the VM can
+# build the Python environment before 74 tasks try it at once. Task 0 is a
+# real case, and its checkpoint is reused by the full run, so the work counts.
 set -euo pipefail
 
 BUCKET="${1:?usage: submit_sweep.sh <bucket-name> [project-id]}"
 PROJECT="${2:-$(gcloud config get-value project 2>/dev/null)}"
 REGION=us-central1
-JOB="phase2-sweep-$(date +%Y%m%d-%H%M%S)"
+SMOKE="${SMOKE:-0}"
 CASES=benchmark/cases.txt
 SPEC=benchmark/sweep_job.json
+
+if [ "${SMOKE}" = "1" ]; then
+  JOB="phase2-smoke-$(date +%Y%m%d-%H%M%S)"
+else
+  JOB="phase2-sweep-$(date +%Y%m%d-%H%M%S)"
+fi
 
 if [ -z "${PROJECT}" ] || [ "${PROJECT}" = "(unset)" ]; then
   echo "No project set. Pass one, or run: gcloud config set project <id>" >&2
@@ -24,7 +34,7 @@ fi
 # drift, Batch either skips cells or fails tasks on an empty line. Check them.
 N_CASES="$(wc -l < "${CASES}" | tr -d ' ')"
 N_TASKS="$(grep -o '"taskCount": *[0-9]*' "${SPEC}" | grep -o '[0-9]*')"
-if [ "${N_CASES}" != "${N_TASKS}" ]; then
+if [ "${SMOKE}" != "1" ] && [ "${N_CASES}" != "${N_TASKS}" ]; then
   echo "STOP: ${CASES} has ${N_CASES} cases but ${SPEC} asks for ${N_TASKS} tasks." >&2
   echo "Set taskCount to ${N_CASES}, or rerun benchmark/snr_grid.py." >&2
   exit 1
@@ -33,6 +43,23 @@ fi
 ACCOUNT="$(gcloud config get-value account 2>/dev/null)"
 HOURS="$(awk -F, 'NR>1 && $9==1 {s+=$8} END {printf "%.0f", s}' benchmark/snr_grid.csv)"
 
+if [ "${SMOKE}" = "1" ]; then
+cat <<EOF
+
+  SMOKE RUN. Task 0 only.
+
+  account   ${ACCOUNT}
+  project   ${PROJECT}
+  bucket    gs://${BUCKET}
+  region    ${REGION}
+  job       ${JOB}
+  cases     1 of ${N_CASES} cells, the first line of ${CASES}
+  machine   1 x t2d-standard-1, 1 task at npool=1, on-demand
+  estimate  about \$0.13 if the case runs to the end, about \$0.01 if you
+            cancel once the log says "packages ready"
+
+EOF
+else
 cat <<EOF
 
   account   ${ACCOUNT}
@@ -45,6 +72,7 @@ cat <<EOF
   estimate  about \$10 at 9 hours wall clock; budget \$15
 
 EOF
+fi
 
 # This research is self funded. Billing it to an employer project by accident
 # is the one mistake that cannot be undone after the fact, so confirm first.
@@ -119,6 +147,17 @@ echo "granted objectAdmin to ${SA}"
 # 4. Fill the bucket name into the job spec and submit.
 sed "s/__BUCKET__/${BUCKET}/g" "${SPEC}" > /tmp/sweep_job.json
 
+# A smoke run is the same spec with the fan-out removed. One task, one small
+# VM. Nothing else changes, so a pass here means the real spec works too.
+if [ "${SMOKE}" = "1" ]; then
+  sed -e 's/"taskCount": *[0-9]*/"taskCount": 1/' \
+      -e 's/"parallelism": *[0-9]*/"parallelism": 1/' \
+      -e 's/"taskCountPerNode": *[0-9]*/"taskCountPerNode": 1/' \
+      -e 's/"machineType": *"[^"]*"/"machineType": "t2d-standard-1"/' \
+      /tmp/sweep_job.json > /tmp/sweep_job_smoke.json
+  mv /tmp/sweep_job_smoke.json /tmp/sweep_job.json
+fi
+
 gcloud batch jobs submit "${JOB}" \
   --project="${PROJECT}" \
   --location="${REGION}" \
@@ -126,7 +165,7 @@ gcloud batch jobs submit "${JOB}" \
 
 cat <<EOF
 
-Submitted ${N_CASES} cases.
+Submitted ${JOB}.
 
 Watch the state:
   gcloud batch jobs describe ${JOB} --location=${REGION} --format='value(status.state)'
@@ -135,10 +174,17 @@ Count the finished tasks:
   gcloud batch jobs describe ${JOB} --location=${REGION} \\
     --format='value(status.taskGroups)'
 
-Follow the log:
-  UID=\$(gcloud batch jobs describe ${JOB} --location=${REGION} --format='value(uid)')
-  gcloud logging read "labels.job_uid=\$UID" \\
+Follow the log. JOB_UID, not UID: UID is read only in zsh and the assignment
+fails there with "bad math expression".
+  JOB_UID=\$(gcloud batch jobs describe ${JOB} --location=${REGION} --format='value(uid)')
+  gcloud logging read "labels.job_uid=\$JOB_UID" \\
     --format='value(textPayload)' --order=asc --limit=200
+
+The setup is healthy when the log reaches these three lines, in about two
+minutes. If it does, the environment is good and the rest is sampler time.
+  task 0: uv <version>
+  task 0: venv built with Python 3.12.x
+  task 0: packages ready
 
 Pull the results down:
   gcloud storage rsync -r gs://${BUCKET}/sweep/results Phase2_results
