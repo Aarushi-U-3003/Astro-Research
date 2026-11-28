@@ -1,0 +1,23 @@
+benchmark/submit_sweep.sh
+  s_6e3aa6f49a6ff0::t_159ff9b1434778 115-123,127-137
+  s_6e3aa6f49a6ff0::t_2c09ff552e4256 138,158-172
+  s_6e3aa6f49a6ff0::t_72c5d6c5fc669e 139
+benchmark/run_case.sh
+  s_6e3aa6f49a6ff0::t_1df5fa710e10a2 38-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.24",
+  "base_commit_sha": "08374cdfb39f850bd4c813675f67fadeb281f260",
+  "prompts": {},
+  "sessions": {
+    "s_6e3aa6f49a6ff0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b338e534-211a-4395-b21c-072d1609560b",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Aarushi <aarushilu3003@gmail.com>"
+    }
+  }
+}
