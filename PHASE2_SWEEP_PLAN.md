@@ -226,7 +226,7 @@ executed, so treat it as unproven until it does.
 ### 5.2 Commands
 
 ```bash
-export CLOUDSDK_CORE_ACCOUNT=umbs.sairam@gmail.com
+export CLOUDSDK_CORE_ACCOUNT=aarushilu3003@gmail.com
 gcloud config set project astro-phase2-klance-2026
 
 python benchmark/snr_grid.py                                  # rebuild the contour

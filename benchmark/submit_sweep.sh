@@ -79,7 +79,7 @@ fi
 case "${ACCOUNT}" in
   *paloaltonetworks.com|*panwil2.com)
     echo "STOP: ${ACCOUNT} is a work account. Use the personal one:" >&2
-    echo "  export CLOUDSDK_CORE_ACCOUNT=umbs.sairam@gmail.com" >&2
+    echo "  export CLOUDSDK_CORE_ACCOUNT=aarushilu3003@gmail.com" >&2
     exit 1
     ;;
 esac
@@ -174,17 +174,21 @@ Count the finished tasks:
   gcloud batch jobs describe ${JOB} --location=${REGION} \\
     --format='value(status.taskGroups)'
 
-Follow the log. JOB_UID, not UID: UID is read only in zsh and the assignment
-fails there with "bad math expression".
+Follow the log. Two traps here. JOB_UID, not UID: UID is read only in zsh and
+the assignment fails there with "bad math expression". And --order=asc with a
+small limit returns only VM boot noise, because the Batch agent writes
+hundreds of lines before any task does. Pull a wide window, then grep.
   JOB_UID=\$(gcloud batch jobs describe ${JOB} --location=${REGION} --format='value(uid)')
   gcloud logging read "labels.job_uid=\$JOB_UID" \\
-    --format='value(textPayload)' --order=asc --limit=200
+    --format='value(textPayload)' --order=desc --limit=2000 > /tmp/sweep.log
+  grep -E "task [0-9]+:|error|Error|exit status" /tmp/sweep.log | sort -u
 
-The setup is healthy when the log reaches these three lines, in about two
+The setup is healthy when the log reaches these four lines, in about two
 minutes. If it does, the environment is good and the rest is sampler time.
   task 0: uv <version>
   task 0: venv built with Python 3.12.x
   task 0: packages ready
+  task 0: sampler starts
 
 Pull the results down:
   gcloud storage rsync -r gs://${BUCKET}/sweep/results Phase2_results

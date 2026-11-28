@@ -35,7 +35,7 @@ EOF
 case "${ACCOUNT}" in
   *paloaltonetworks.com|*panwil2.com)
     echo "STOP: ${ACCOUNT} is a work account. Use the personal one:" >&2
-    echo "  export CLOUDSDK_CORE_ACCOUNT=umbs.sairam@gmail.com" >&2
+    echo "  export CLOUDSDK_CORE_ACCOUNT=aarushilu3003@gmail.com" >&2
     exit 1
     ;;
 esac
