@@ -49,53 +49,80 @@ export MPLBACKEND=Agg
 SETUP_START=$(date +%s)
 stamp "setup starts for dl=${DL} theta=${THETA}"
 
-VENV=/opt/bench/venv
-
-# Each task gets its own directory. Eight tasks share this VM, so a shared
-# working directory would let them overwrite each other's output.
+# Each task gets its own directory, its own venv and its own package cache.
+#
+# The first sweep attempt shared one venv per VM behind an flock on
+# /tmp/bench_setup.lock. That failed twice over. Batch isolates each task, so
+# the lock file is not shared and the lock serialised nothing: five tasks
+# logged "building the shared venv" in the same second. Then `python3 -m venv`
+# died with "Unable to determine path to the running Python interpreter",
+# because CPython reads its own path from /proc/self/exe and the task sandbox
+# does not provide it. Note that `python3 --version` worked, so the fault was
+# invisible until the venv step.
+#
+# Nothing below is shared between tasks, so there is no lock left to get wrong.
 WORK="${WORK}/task${IDX}"
 mkdir -p "${WORK}"
 cd "${WORK}"
 
-# All eight tasks run on one VM, so apt and the venv must be built exactly
-# once. flock serialises them. Concurrent apt-get calls deadlock on the dpkg
-# lock, and eight parallel pip installs would waste 12 GB and ten minutes.
-export DEBIAN_FRONTEND=noninteractive
-exec 9>/tmp/bench_setup.lock
-flock 9
+export UV_CACHE_DIR="${WORK}/uvcache"
+export UV_PYTHON_INSTALL_DIR="${WORK}/uvpython"
+export UV_NO_PROGRESS=1
+# only-managed makes uv download its own CPython. Without it uv could reuse
+# the Debian interpreter, which is the one that failed.
+export UV_PYTHON_PREFERENCE=only-managed
 
-if ! command -v /usr/bin/time > /dev/null 2>&1; then
-  stamp "installing system packages"
-  apt-get update -qq
-  apt-get install -y -qq python3 python3-venv python3-pip time > /dev/null
-fi
+# uv is one static binary. It builds the venv itself, in Rust, so CPython's
+# venv module never runs and apt is not needed at all. That also removes the
+# eight concurrent apt-get calls.
+curl -LsSf https://astral.sh/uv/install.sh \
+  | env UV_INSTALL_DIR="${WORK}/bin" INSTALLER_NO_MODIFY_PATH=1 sh > /dev/null \
+  || { stamp "the uv installer failed"; exit 1; }
+export PATH="${WORK}/bin:${PATH}"
+command -v uv > /dev/null || { stamp "uv is not on PATH after the install"; exit 1; }
+stamp "$(uv --version)"
 
-if [ ! -f "${VENV}/.ready" ]; then
-  stamp "building the shared venv with $(python3 --version)"
-  python3 -m venv "${VENV}"
-  "${VENV}/bin/pip" install --quiet --upgrade pip
-  # Pinned to the versions measured on the laptop. The timing only transfers
-  # to the sweep if the sampler stack is identical.
-  "${VENV}/bin/pip" install --quiet \
-    numpy==2.4.6 \
-    scipy==1.17.1 \
-    pandas==3.0.3 \
-    matplotlib==3.11.0 \
-    astropy==8.0.1 \
-    h5py==3.16.0 \
-    corner==2.3.0 \
-    dynesty==3.0.0 \
-    bilby==2.8.1 \
-    bilby.cython==0.5.4 \
-    lalsuite==7.26.15
-  touch "${VENV}/.ready"
-fi
+VENV="${WORK}/venv"
+uv venv --python 3.12 "${VENV}" > /dev/null \
+  || { stamp "uv venv failed"; exit 1; }
+stamp "venv built with $("${VENV}/bin/python" --version)"
 
-flock -u 9
+# These are the versions validated in .venv312 on the laptop. The previous
+# list claimed to be the laptop versions and was not; none of those five
+# pinned versions matched what the laptop actually runs.
+uv pip install --python "${VENV}/bin/python" --quiet \
+  numpy==2.5.5 \
+  scipy==1.18.1 \
+  pandas==3.1.1 \
+  matplotlib==3.11.2 \
+  astropy==8.0.3 \
+  h5py==3.16.0 \
+  corner==2.3.0 \
+  dynesty==3.0.0 \
+  bilby==2.8.1 \
+  bilby.cython==0.6.0 \
+  lalsuite==8.0.2
 
 # shellcheck disable=SC1091
 source "${VENV}/bin/activate"
+
+# Fail here, loudly, rather than after the payload download. An import error
+# costs seconds now and hours later.
+python -c "import bilby, dynesty, lal, numpy; print('stack ok, bilby', bilby.__version__)" \
+  || { stamp "the sampler stack does not import"; exit 1; }
 stamp "packages ready"
+
+# /usr/bin/time gives peak RSS, which decides how many tasks fit on one VM.
+# It is not on every image, and it is not worth an apt call, so treat it as
+# optional.
+if command -v /usr/bin/time > /dev/null 2>&1; then
+  TIMER=(/usr/bin/time -v -o "/tmp/time_${RUN_ID}.txt")
+else
+  # env is a no-op prefix. An empty array would break the expansion under
+  # set -u on bash before 4.4.
+  TIMER=(env)
+  stamp "/usr/bin/time is absent, so peak RSS will not be recorded"
+fi
 
 # The payload holds bilby_cbc_param_estimation.py. The distance marginalization
 # lookup table is no longer shipped: distance_marginalization is False, so
@@ -154,11 +181,11 @@ RUN_START=$(date +%s)
 SYNC_PID=$!
 trap 'kill "${SYNC_PID}" 2>/dev/null || true' EXIT
 
-# /usr/bin/time -v gives wall clock and peak RSS. Peak RSS decides how many
-# tasks fit on one VM in the sweep, so it is the second number we need.
+# TIMER is /usr/bin/time -v when the image has it, and empty when it does not.
+# Peak RSS decides how many tasks fit on one VM, but it is not worth failing a
+# case over, so the sampler runs either way.
 set +e
-/usr/bin/time -v -o "/tmp/time_${RUN_ID}.txt" \
-  python bilby_cbc_param_estimation.py \
+"${TIMER[@]}" python bilby_cbc_param_estimation.py \
     --dl "${DL}" --theta "${THETA}" --npool "${NPOOL}" \
     > "/tmp/stdout_${RUN_ID}.log" 2>&1
 EXIT_CODE=$?
