@@ -35,6 +35,13 @@ CKPT="gs://${BUCKET}/${PREFIX}/checkpoints/${RUN_ID}"
 
 stamp() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] task ${IDX}: $*"; }
 
+# Fingerprint this file and say so first. The 2026-11-28 sweep failed because
+# the submitting clone was behind origin, so the bucket held the pre-uv
+# version of this script. The log looked like a new fault and was the old one.
+# Compare this hash with `shasum -a 256 benchmark/run_case.sh` to be certain
+# which revision actually ran.
+stamp "run_case.sh sha256 $(sha256sum "$0" 2>/dev/null | cut -c1-16 || echo unknown)"
+
 # ---------------------------------------------------------------- environment
 # One BLAS thread per process. Without this, all eight tasks each spawn a full
 # thread pool on the same eight cores and the VM thrashes. The benchmark must

@@ -112,10 +112,29 @@ tar -czf /tmp/sweep_payload.tar.gz bilby_cbc_param_estimation.py
 # The result recorded distance_marginalization=False while HEAD said True, so
 # 40 hours measured something nobody chose. Show what is actually going up, and
 # refuse to submit from a dirty working tree.
-if ! git diff --quiet -- bilby_cbc_param_estimation.py benchmark/cases.txt; then
-  echo "STOP: the payload or the case list has uncommitted changes." >&2
-  echo "Commit or stash them, so the run matches a known revision." >&2
+#
+# run_case.sh and sweep_job.json are in this list for a reason. On 2026-11-28
+# all 74 tasks failed with the pre-uv error, because this clone was behind
+# origin and uploaded the old run_case.sh. The log read as a new fault.
+if ! git diff --quiet -- bilby_cbc_param_estimation.py "${CASES}" \
+                         benchmark/run_case.sh "${SPEC}"; then
+  echo "STOP: the payload, the case list, run_case.sh or the job spec has" >&2
+  echo "uncommitted changes. Commit or stash them, so the run matches a" >&2
+  echo "known revision." >&2
   exit 1
+fi
+
+# A clean tree is not enough. A clean tree that is 3 commits behind origin
+# uploads old files and looks perfectly healthy while doing it.
+if git fetch -q origin main 2>/dev/null; then
+  BEHIND="$(git rev-list --count HEAD..origin/main 2>/dev/null || echo 0)"
+  if [ "${BEHIND}" != "0" ]; then
+    echo "STOP: this clone is ${BEHIND} commit(s) behind origin/main." >&2
+    echo "The bucket would get stale scripts. Run: git pull" >&2
+    exit 1
+  fi
+else
+  echo "WARNING: could not reach origin, so the staleness check was skipped." >&2
 fi
 
 echo
@@ -135,6 +154,21 @@ esac
 gcloud storage cp /tmp/sweep_payload.tar.gz "gs://${BUCKET}/sweep/payload.tar.gz"
 gcloud storage cp benchmark/run_case.sh     "gs://${BUCKET}/sweep/run_case.sh"
 gcloud storage cp "${CASES}"                "gs://${BUCKET}/sweep/cases.txt"
+
+# Read the object back and compare it with the local file. This is the only
+# check that proves what the VMs will actually download. The git guards above
+# can all pass while an earlier upload still sits in the bucket.
+LOCAL_SHA="$(shasum -a 256 < benchmark/run_case.sh | cut -c1-16)"
+REMOTE_SHA="$(gcloud storage cat "gs://${BUCKET}/sweep/run_case.sh" \
+               | shasum -a 256 | cut -c1-16)"
+if [ "${LOCAL_SHA}" != "${REMOTE_SHA}" ]; then
+  echo "STOP: the uploaded run_case.sh does not match the local one." >&2
+  echo "  local  ${LOCAL_SHA}" >&2
+  echo "  bucket ${REMOTE_SHA}" >&2
+  exit 1
+fi
+echo "  run_case.sh sha256 ${LOCAL_SHA}, local and bucket agree"
+echo "  the same hash must appear in the task log as the first stamp"
 
 # 3. Let the default compute service account read and write the bucket.
 SA="$(gcloud projects describe "${PROJECT}" \
