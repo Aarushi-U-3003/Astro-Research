@@ -5,7 +5,5 @@
 __pycache__/
 *.pyc
 
-# Sampler output and local run logs
-Phase2/
-Phase2_results/
+# Local run logs
 logs/
