@@ -1,0 +1,23 @@
+	Command being timed: "python bilby_cbc_param_estimation.py --dl 200.0 --theta 1.57 --npool 1"
+	User time (seconds): 131978.16
+	System time (seconds): 38.26
+	Percent of CPU this job got: 99%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 36:41:16
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 763876
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 12
+	Minor (reclaiming a frame) page faults: 9608288
+	Voluntary context switches: 38273
+	Involuntary context switches: 1116919
+	Swaps: 0
+	File system inputs: 8392
+	File system outputs: 884064
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
