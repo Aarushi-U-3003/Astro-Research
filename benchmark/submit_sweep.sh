@@ -1,28 +1,60 @@
 #!/bin/bash
-# Submits the full Phase 2 sweep to GCP Batch.
+# Submits a Phase 2 sweep to GCP Batch.
 #
 #   ./benchmark/submit_sweep.sh <bucket-name> [project-id]
 #
-# Run it from the repository root. benchmark/snr_grid.py must have written
-# benchmark/cases.txt first, because the task count in sweep_job.json has to
-# match the number of lines in that file.
+# Run it from the repository root. benchmark/snr_grid.py must have written the
+# case list first, because the task count in the job spec has to match the
+# number of lines in that file.
+#
+# SET selects which half of the grid to run. It defaults to "selected".
+#
+#   SET=selected    74 cells at network SNR >= 8. DONE on 2026-12-28.
+#   SET=remaining   the 26 cells below the contour. Not yet run.
+#
+#     SET=remaining ./benchmark/submit_sweep.sh astro-phase2-klance-2026-data
+#
+# The two sets use different bucket prefixes, so neither run can overwrite the
+# other's checkpoints or results. Re-running SET=selected would repeat 1153
+# vCPU hours of finished work, so the script asks for an extra confirmation.
 #
 # SMOKE=1 submits task 0 only, on one small VM. Use it to prove the VM can
-# build the Python environment before 74 tasks try it at once. Task 0 is a
-# real case, and its checkpoint is reused by the full run, so the work counts.
+# build the Python environment before the whole set tries it at once. Task 0 is
+# a real case, and its checkpoint is reused by the full run, so the work counts.
 set -euo pipefail
 
-BUCKET="${1:?usage: submit_sweep.sh <bucket-name> [project-id]}"
+BUCKET="${1:?usage: [SET=selected|remaining] submit_sweep.sh <bucket-name> [project-id]}"
 PROJECT="${2:-$(gcloud config get-value project 2>/dev/null)}"
 REGION=us-central1
 SMOKE="${SMOKE:-0}"
-CASES=benchmark/cases.txt
-SPEC=benchmark/sweep_job.json
+SET="${SET:-selected}"
+
+case "${SET}" in
+  selected)
+    CASES=benchmark/cases.txt
+    SPEC=benchmark/sweep_job.json
+    PREFIX=sweep
+    TAG=sweep
+    # Column 9 of snr_grid.csv is the 'selected' flag.
+    WANT=1
+    ;;
+  remaining)
+    CASES=benchmark/cases_remaining.txt
+    SPEC=benchmark/remaining_job.json
+    PREFIX=remaining
+    TAG=remain
+    WANT=0
+    ;;
+  *)
+    echo "STOP: SET must be 'selected' or 'remaining', not '${SET}'." >&2
+    exit 1
+    ;;
+esac
 
 if [ "${SMOKE}" = "1" ]; then
   JOB="phase2-smoke-$(date +%Y%m%d-%H%M%S)"
 else
-  JOB="phase2-sweep-$(date +%Y%m%d-%H%M%S)"
+  JOB="phase2-${TAG}-$(date +%Y%m%d-%H%M%S)"
 fi
 
 if [ -z "${PROJECT}" ] || [ "${PROJECT}" = "(unset)" ]; then
@@ -41,7 +73,14 @@ if [ "${SMOKE}" != "1" ] && [ "${N_CASES}" != "${N_TASKS}" ]; then
 fi
 
 ACCOUNT="$(gcloud config get-value account 2>/dev/null)"
-HOURS="$(awk -F, 'NR>1 && $9==1 {s+=$8} END {printf "%.0f", s}' benchmark/snr_grid.csv)"
+
+# Column 8 is est_hours, column 9 is the selected flag. The runtime model
+# behind column 8 was recalibrated on 2026-12-28 against the 74 finished
+# cells, so these figures are measured, not guessed.
+HOURS="$(awk -F, -v w="${WANT}" 'NR>1 && $9==w {s+=$8} END {printf "%.0f", s}' \
+         benchmark/snr_grid.csv)"
+COST="$(awk -v h="${HOURS}" 'BEGIN {printf "%.0f", h * 0.042}')"
+WALL="$(awk -v h="${HOURS}" 'BEGIN {printf "%.0f", h / 24}')"
 
 if [ "${SMOKE}" = "1" ]; then
 cat <<EOF
@@ -64,14 +103,38 @@ cat <<EOF
 
   account   ${ACCOUNT}
   project   ${PROJECT}
-  bucket    gs://${BUCKET}
+  bucket    gs://${BUCKET}/${PREFIX}
   region    ${REGION}
   job       ${JOB}
+  set       ${SET}
   cases     ${N_CASES} cells, about ${HOURS} vCPU hours
   machine   3 x t2d-standard-8, 8 tasks each at npool=1, on-demand
-  estimate  about \$10 at 9 hours wall clock; budget \$15
+  estimate  about \$${COST} at about ${WALL} hours wall clock on 24 vCPU
+
+  The 24-vCPU quota caps the spend rate near \$1.01 per hour, whatever
+  happens overnight.
 
 EOF
+fi
+
+# The 74-cell set is finished. Re-running it costs 1153 vCPU hours and about
+# \$48 to reproduce results that are already in the repository. Nothing else in
+# this script would stop that, because a finished run leaves no local marker.
+if [ "${SET}" = "selected" ] && [ "${SMOKE}" != "1" ]; then
+  cat <<'EOF'
+  WARNING: SET=selected ran to completion on 2026-12-28. All 74 posteriors are
+  committed under Phase2/outdir_dl_*/. Submitting again repeats about 1153
+  vCPU hours and about $48 of finished work.
+
+  For the 26 cells that have NOT run, use:
+    SET=remaining ./benchmark/submit_sweep.sh <bucket>
+
+EOF
+  read -r -p "Re-run the finished 74-cell set anyway? [y/N] " REPLY
+  case "${REPLY}" in
+    [Yy]) ;;
+    *) echo "aborted"; exit 1 ;;
+  esac
 fi
 
 # This research is self funded. Billing it to an employer project by accident
@@ -151,15 +214,15 @@ case "${REPLY}" in
   *) echo "aborted"; exit 1 ;;
 esac
 
-gcloud storage cp /tmp/sweep_payload.tar.gz "gs://${BUCKET}/sweep/payload.tar.gz"
-gcloud storage cp benchmark/run_case.sh     "gs://${BUCKET}/sweep/run_case.sh"
-gcloud storage cp "${CASES}"                "gs://${BUCKET}/sweep/cases.txt"
+gcloud storage cp /tmp/sweep_payload.tar.gz "gs://${BUCKET}/${PREFIX}/payload.tar.gz"
+gcloud storage cp benchmark/run_case.sh     "gs://${BUCKET}/${PREFIX}/run_case.sh"
+gcloud storage cp "${CASES}"                "gs://${BUCKET}/${PREFIX}/cases.txt"
 
 # Read the object back and compare it with the local file. This is the only
 # check that proves what the VMs will actually download. The git guards above
 # can all pass while an earlier upload still sits in the bucket.
 LOCAL_SHA="$(shasum -a 256 < benchmark/run_case.sh | cut -c1-16)"
-REMOTE_SHA="$(gcloud storage cat "gs://${BUCKET}/sweep/run_case.sh" \
+REMOTE_SHA="$(gcloud storage cat "gs://${BUCKET}/${PREFIX}/run_case.sh" \
                | shasum -a 256 | cut -c1-16)"
 if [ "${LOCAL_SHA}" != "${REMOTE_SHA}" ]; then
   echo "STOP: the uploaded run_case.sh does not match the local one." >&2
@@ -225,7 +288,7 @@ minutes. If it does, the environment is good and the rest is sampler time.
   task 0: sampler starts
 
 Pull the results down:
-  gcloud storage rsync -r gs://${BUCKET}/sweep/results Phase2_results
+  gcloud storage rsync -r gs://${BUCKET}/${PREFIX}/results Phase2_results_${PREFIX}
 
 Cancel it:
   gcloud batch jobs delete ${JOB} --location=${REGION}

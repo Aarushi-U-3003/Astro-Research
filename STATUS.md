@@ -1,6 +1,6 @@
 # Project status
 
-**Last updated: 2026-12-28.** This is a live document. Update it when the state changes. Keep
+**Last updated: 2026-12-29.** This is a live document. Update it when the state changes. Keep
 the plan of record in `PHASE2_SWEEP_PLAN.md`; this file holds only the current state and the
 next action.
 
@@ -12,28 +12,44 @@ next action.
 **$49 against a $15 budget**, because the cost model was 5.5 times low. The science is sound;
 only the forecast was wrong. See section 4.
 
+**The remaining 26 cells are now ready to launch** at a measured forecast of **$12**. See
+section 6.
+
 | Item | State | As of |
 |---|---|---|
 | Phase 1 | Complete. Figures 2, 3 and 4 exist. | 2026-11-11 |
 | Phase 2 code | Complete and pushed. | 2026-11-28 |
-| Phase 2 sweep | **Complete. 74 of 74 cells.** | 2026-12-28 |
+| Phase 2 sweep, 74 cells | **Complete. 74 of 74.** | 2026-12-28 |
 | Phase 2 posteriors | **In the repository**, under `Phase2/outdir_dl_*/`. | 2026-12-28 |
-| EM post-processing | Not started. | 2026-12-28 |
+| Phase 2, remaining 26 cells | **Ready to launch. Not started.** | 2026-12-29 |
+| EM post-processing | Not started. | 2026-12-29 |
 
 ---
 
 ## 2. Next action
 
-Run the EM post-processing over the 74 posteriors. That is the measurement the sweep exists to
-feed. The scripts are `em_sgrb_postprocessing.py`, `em_host_galaxy_postprocessing.py` and
+Two independent jobs. Neither blocks the other.
+
+**A. Launch the remaining 26 cells.** About $12 and about 12 hours.
+
+```bash
+export CLOUDSDK_CORE_ACCOUNT=aarushilu3003@gmail.com
+gcloud config set project astro-phase2-klance-2026
+SET=remaining ./benchmark/submit_sweep.sh astro-phase2-klance-2026-data
+./benchmark/collect.sh astro-phase2-klance-2026-data remaining
+```
+
+`SET=remaining` is required. Without it the script defaults to the finished 74-cell set, and
+it now stops to ask before repeating that work.
+
+**B. Run the EM post-processing** over the 74 finished posteriors. The scripts are
+`em_sgrb_postprocessing.py`, `em_host_galaxy_postprocessing.py` and
 `em_joint_postprocessing.py`.
 
 Confirm first that the path fix of plan section 3.5 holds. The delivered directories are named
 `Phase2/outdir_dl_{D}_th_{T}/`, for example `Phase2/outdir_dl_100_th_0.17/`, holding
-`dl100_th0.17_result.json`.
-
-**Verify that naming matches what the EM scripts expect before running them.** This has already
-broken once.
+`dl100_th0.17_result.json`. **Verify that naming matches what the EM scripts expect before
+running them.** This has already broken once. Deferred by the user on 2026-12-29.
 
 ---
 
@@ -141,7 +157,67 @@ describe it.
 `sample='acceptance-walk'`, routes at `dynesty.py:306` to `EnsembleWalkSampler`. The plan's
 conclusion holds; its code citations point at a file that did not execute.
 
-### 5.2 How to read `eff`, confirmed against the run
+### 5.2 What causes what
+
+The formula `walks = naccept / a` looks circular, because `a` is measured during the same walk
+whose length it sets. It is not circular. The quantities fall into three groups, and the
+arrows only point one way.
+
+| Group | Quantity | Who sets it |
+|---|---|---|
+| **Knob** | `naccept` = 60 | You. It is the only input you choose. |
+| **Given** | `a` = 0.057 | The likelihood geometry. You cannot choose it. |
+| **Given** | `H` = 25 to 41 | The signal. Louder cells carry more information. |
+| **Consequence** | `walks`, `eff`, hours, cost | Arithmetic. You never set these. |
+
+The causal chain runs in one direction:
+
+```
+naccept (chosen) ─┐
+                  ├─► walks = naccept / a ─► calls = nlive x H x walks ─► hours ─► cost
+a (given) ────────┘                                         ▲
+                                                 H (given) ─┘
+eff = 100 / walks        a readout of walks, never an input
+```
+
+**Why `a` is not circular.** Each proposal step is one independent trial. `a` is the
+probability that a trial succeeds. That probability belongs to the shape of the likelihood
+contour and the proposal step size; it does not change because you take more trials. So
+running a longer walk collects more successes at the same rate. It does not change the rate.
+
+The fishing version: you want 60 fish, and the lake yields one fish per 17.5 casts. You must
+make 1050 casts. The lake's yield is a fact about the lake. Casting more does not make the
+fish bite more often.
+
+**Why `tune()` is feedback, not circularity.** `dynesty3_utils.py:125` measures `a` from the
+iterations just finished, then sets `walks` for the next one. That is a thermostat reading a
+thermometer: measuring an output to set an input is control, not a definition that eats
+itself. The damping is heavy, `delay = nlive // 10 - 1 = 59`, so it converges on the fixed
+point instead of oscillating.
+
+**Where `nfail` fits.** An out-of-bounds proposal never reaches the likelihood, so it is free
+in CPU. But it still consumes one of the `walks` slots and still counts as a non-acceptance.
+So it lowers `a`, which raises `walks`, which buys **real** likelihood calls. Free failures buy
+expensive calls. This is why the `theta_jn = 0` prior wall was so costly, and why removing it
+mattered. With the wall gone, `nfail` is now small.
+
+**What happens if you turn the one knob.** Halving `naccept` to 30 halves `walks`, halves the
+cost, and doubles `eff`. It also halves the decorrelation between a new live point and its
+parent, which narrows the posterior. Posterior width is the measurement. That is why
+`naccept` is fixed at 60 and why section 7 item 5 forbids lowering it: the knob that controls
+cost is the same knob that controls correctness.
+
+| If this changes | `walks` | `eff` | Cost | Posterior width |
+|---|---|---|---|---|
+| `naccept` up | up | down | up | wider, more correct |
+| `naccept` down | down | up | down | **too narrow, silently wrong** |
+| `a` up (easier geometry) | down | up | down | unchanged |
+| `H` up (louder signal) | unchanged | unchanged | up | unchanged |
+| `nfail` up (prior wall) | up | down | up | unchanged |
+
+Read the last column. Only `naccept` touches it. Everything else is cost.
+
+### 5.3 How to read `eff`, confirmed against the run
 
 | Quantity | Meaning |
 |---|---|
@@ -169,7 +245,7 @@ reported **0.095%**.
 
 Use `eff` as the live cost gauge. Cost per cell scales as `1 / eff`.
 
-### 5.3 What bounds a cell
+### 5.4 What bounds a cell
 
 1. **`a` barely moved across the grid**, from 0.053 to 0.058. It did not track SNR. Treat
    `a ~= 0.057` as a property of this likelihood and this parameter space, not of a cell.
@@ -183,7 +259,74 @@ Use `eff` as the live cost gauge. Cost per cell scales as `1 / eff`.
 
 ---
 
-## 6. Risks
+## 6. The remaining 26 cells: forecast and launch path
+
+### 6.1 Forecast
+
+The runtime model in `benchmark/snr_grid.py` was recalibrated on 2026-12-28 against all 74
+finished cells.
+
+| Input | Old value | Calibrated |
+|---|---|---|
+| `H` | `15.72 + 5.0 * ln(SNR / 4.57)` | **`2.50 + 10.84 * ln(SNR)`**, R2 = 0.997, residual RMS 0.25 |
+| `a` | 0.20 assumed | **0.0569 measured** |
+| seconds per call | 0.00272 | **0.00286 measured** |
+
+**The calibrated model re-predicts the finished sweep at 1153 vCPU hours against 1168
+measured, an error of 1.3%.** That self-check is the reason to trust the forecast below.
+
+| Quantity | Forecast for the 26 |
+|---|---|
+| Network SNR range | 4.6 to 7.8 |
+| `H` range | 19.0 to 24.8 |
+| Hours per cell | 9.5 to 12.5, mean 11.2 |
+| Total | **291 vCPU hours** |
+| Cost | **about $12** |
+| Wall clock on 24 vCPU | **about 12 hours** |
+
+Most expensive: `dl116_th1.57` at 12.5 h. Cheapest: `dl200_th1.57` at 9.5 h.
+
+**Caveat.** The fit covers network SNR 8.0 to 36.4. These 26 cells sit at 4.6 to 7.8, so this
+is an extrapolation below the fitted range. It is most likely an over-estimate: a faint
+posterior approaches the prior, so `H` should flatten rather than keep following the log law
+down. Treat $12 as a ceiling, not a point estimate.
+
+### 6.2 What changed in the scripts
+
+| File | Change |
+|---|---|
+| `benchmark/snr_grid.py` | Runtime model recalibrated. New `--remaining-out` writes the complement of the contour. Summary now prints both sets with a dollar figure. |
+| `benchmark/cases_remaining.txt` | **New.** The 26 cells, loudest first. Verified disjoint from `cases.txt`. |
+| `benchmark/remaining_job.json` | **New.** `taskCount` 26, `parallelism` 24, `PREFIX` `remaining`, `maxRunDuration` **108000s**. |
+| `benchmark/submit_sweep.sh` | New `SET` variable selects `selected` or `remaining`. Bucket paths now follow `PREFIX`. Estimate is read from the calibrated CSV. A guard stops an accidental re-run of the finished 74. |
+| `benchmark/collect.sh` | Knows the `remaining` prefix. An unknown prefix used to silently fall back to the 8-case list and report progress out of 8. |
+
+`benchmark/cases.txt` and `benchmark/sweep_job.json` are **unchanged**, so the finished run
+keeps its provenance.
+
+The two sets use different bucket prefixes, `sweep/` and `remaining/`. Neither run can
+overwrite the other's checkpoints or results.
+
+### 6.3 On `maxRunDuration`
+
+The new spec uses **108000s, which is 30 hours**. That is 2.4 times the 12.5 h forecast worst
+cell and above the 22.6 h worst cell actually realised, so it stops a pathological cell
+without threatening a healthy one.
+
+`benchmark/sweep_job.json` is left at 172800s. It describes a job that already finished, so
+changing it would edit the record of a completed run for no benefit.
+
+### 6.4 Before launching
+
+These 26 cells sit below network SNR 8. Plan section 4.1 excluded them because below that
+threshold there is no GW trigger, so no electromagnetic follow-up could occur and the joint
+measurement the paper describes cannot happen. **Running them is a completeness exercise, not
+a detection claim.** Keep that distinction in the paper. The comment block in `snr_grid.py`
+repeats this next to the code that writes the list.
+
+---
+
+## 7. Risks
 
 1. ~~The acceptance rate is unmeasured.~~ **Resolved 2026-12-28.** It is 0.057.
 2. ~~The resume path is unproven.~~ **Moot.** All 74 cells finished without a retry.
@@ -196,29 +339,35 @@ Use `eff` as the live cost gauge. Cost per cell scales as `1 / eff`.
 
 ---
 
-## 7. Open items
+## 8. Open items
 
-1. **Run the EM post-processing.** This is the next action. See section 2.
-2. **The 26 excluded cells now cost about $12, not $2.** Re-estimate from measured data: they
-   sit below the cheapest run cell, so about 11 h each, about 290 vCPU-hours, and about 12 h of
-   wall clock at 24 vCPU. Decide against that figure, not against the old model.
-3. **Move the `eff` tripwire into `run_case.sh`.** A threshold in a document did not work.
-4. **Lower `maxRunDuration`, still pending.** `benchmark/sweep_job.json` is unchanged at
-   172800 s. The realised worst cell was 22.6 h, so a limit near 30 h is now a measured choice
-   rather than a guess. **Not applied.**
-5. **Do not lower the sampler settings.** `naccept=60` is the validated default. Lowering it,
+1. **Launch the remaining 26 cells.** Ready. See section 2A and section 6.
+2. **Run the EM post-processing.** Deferred by the user on 2026-12-29. See section 2B.
+3. ~~Re-estimate the 26 excluded cells.~~ **Done 2026-12-29.** 291 vCPU hours, about $12. The
+   model that produces that number re-predicts the finished sweep to 1.3%. See section 6.1.
+4. ~~Lower `maxRunDuration`.~~ **Done for the new job only.** `benchmark/remaining_job.json`
+   uses 108000 s. `benchmark/sweep_job.json` stays at 172800 s because it describes a run that
+   already finished. See section 6.3.
+5. **Move the `eff` tripwire into `run_case.sh`.** A threshold in a document did not work. The
+   26-cell run will have the same low `eff` as the 74, near 0.095%, so a naive threshold would
+   abort every task. Any check must compare against the calibrated expectation, not 0.1%.
+   **Still open, and it matters more now that a second run is about to start.**
+6. **Do not lower the sampler settings.** `naccept=60` is the validated default. Lowering it,
    or capping `walks` through `maxmcmc`, narrows the posteriors. Posterior width is what the
    `m2` and `m3` metrics measure, so the error would land on the result and stay invisible.
-   Section 4.4 shows the current settings delivered the quality they promise.
-6. **Update `PHASE2_SWEEP_PLAN.md` section 4.2** with the measured `H` and `a`, or mark it
-   superseded by this file. Its runtime model is wrong by 5.5x.
-7. **State the SNR cut in the paper** as a selection criterion with its justification.
-   `benchmark/snr_grid.csv` holds all 100 rows, so the contour is reproducible.
-8. **`.venv/` is tracked in git**, 13393 files. Predates the sweep work. Left alone.
+   Section 4.4 shows the current settings delivered the quality they promise. Section 5.2
+   shows why this is the only knob that touches correctness.
+7. **Update `PHASE2_SWEEP_PLAN.md` section 4.2** with the measured `H` and `a`, or mark it
+   superseded by this file. `benchmark/snr_grid.py` now holds the calibrated model, so the
+   plan is the last place carrying the wrong one.
+8. **State the SNR cut in the paper** as a selection criterion with its justification. Now
+   that the 26 excluded cells will also run, state clearly that they are a completeness
+   exercise and not a detection claim. See section 6.4.
+9. **`.venv/` is tracked in git**, 13393 files. Predates the sweep work. Left alone.
 
 ---
 
-## 8. Decisions that are closed
+## 9. Decisions that are closed
 
 Do not re-open these. `PHASE2_SWEEP_PLAN.md` section 6 holds the full reasoning.
 
@@ -235,7 +384,7 @@ Do not re-open these. `PHASE2_SWEEP_PLAN.md` section 6 holds the full reasoning.
 
 ---
 
-## 9. How to update this file
+## 10. How to update this file
 
 - Change the date on line 3 every time.
 - Put new state in sections 1, 4.1 and 6. Keep the tables; do not add prose.

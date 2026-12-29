@@ -51,20 +51,36 @@ DEFAULT_MIN_SNR = 8.0
 #   calls         = iterations * naccept / acceptance_rate
 #   hours         = calls * seconds_per_call / 3600
 #
-# H is the information gain. It was measured at 15.72 for the faintest cell
-# (network SNR 4.57) and grows roughly as the log of the SNR. The other
-# constants come from the same completed run: 2.72 ms per likelihood call at
-# duration=4 s and sampling_frequency=1024 Hz.
+# CALIBRATED 2026-12-28 against all 74 finished cells of the first sweep. The
+# earlier model under-predicted the sweep by 5.5x. Two inputs were wrong.
+#
+#   H               assumed 15.72 at SNR 4.57 with slope 5.0. The fit over 74
+#                   measured cells gives 2.50 + 10.84*ln(SNR), R2 = 0.997,
+#                   residual RMS 0.25 nats. Measured H ran 25.1 to 41.3.
+#   acceptance_rate assumed 0.20. Measured 0.0569, and it did not vary with
+#                   SNR: every cell fell between 0.053 and 0.058. Treat it as
+#                   a property of this likelihood, not of a cell.
+#
+# Only seconds_per_call survived: 2.72 ms assumed against 2.86 ms measured.
+#
+# This model re-predicts the finished sweep at 1153 vCPU hours against 1168
+# measured, an error of 1.3%.
 NLIVE = 600
 NACCEPT = 60
-ACCEPTANCE_RATE = 0.2
-SECONDS_PER_CALL = 0.00272
-H_REF, SNR_REF, H_SLOPE = 15.72, 4.57, 5.0
+ACCEPTANCE_RATE = 0.0569
+SECONDS_PER_CALL = 0.00286
+H_INTERCEPT, H_SLOPE = 2.50, 10.84
 
 
 def hours_for(snr):
-    """Estimated single-vCPU hours for one cell at the given network SNR."""
-    information_gain = H_REF + H_SLOPE * np.log(max(snr, SNR_REF) / SNR_REF)
+    """Estimated single-vCPU hours for one cell at the given network SNR.
+
+    The fit covers network SNR 8.0 to 36.4, which is the selected set. Below
+    8.0 this extrapolates. The extrapolation is most likely an over-estimate,
+    because a faint posterior approaches the prior and H flattens instead of
+    following the log law down.
+    """
+    information_gain = H_INTERCEPT + H_SLOPE * np.log(snr)
     calls = NLIVE * information_gain * NACCEPT / ACCEPTANCE_RATE
     return calls * SECONDS_PER_CALL / 3600.0
 
@@ -149,6 +165,14 @@ def main():
         default="benchmark/cases.txt",
         help="one 'dl theta' line per selected cell, loudest first",
     )
+    parser.add_argument(
+        "--remaining-out",
+        default="benchmark/cases_remaining.txt",
+        help=(
+            "one 'dl theta' line per cell BELOW the contour, loudest first. "
+            "These are the 26 cells the first sweep excluded."
+        ),
+    )
     parser.add_argument("--min-snr", type=float, default=DEFAULT_MIN_SNR)
     args = parser.parse_args()
 
@@ -187,6 +211,23 @@ def main():
         for r in chosen:
             handle.write(f"{r['dl']:.4f} {r['theta_jn']:.4f}\n")
 
+    # The complement: every cell below the contour. The first sweep deferred
+    # these 26. They are a separate job with its own bucket prefix, so the two
+    # runs cannot overwrite each other's checkpoints or results.
+    #
+    # Section 4.1 of the plan explains why they were excluded: below network
+    # SNR 8 there is no GW trigger, so no electromagnetic follow-up could
+    # happen and the joint measurement the paper describes cannot occur.
+    # Running them is a completeness exercise, not a detection claim. Keep
+    # that distinction in the paper.
+    remaining = sorted(
+        (r for r in rows if not r["selected"]),
+        key=lambda r: -r["snr_net"],
+    )
+    with open(args.remaining_out, "w") as handle:
+        for r in remaining:
+            handle.write(f"{r['dl']:.4f} {r['theta_jn']:.4f}\n")
+
     # A readable map, so the contour can be checked by eye before anything runs.
     print("network optimal SNR, tier, and estimated single-vCPU hours")
     print("  dL\\th " + "".join(f"{t:>12.3f}" for t in THETA_GRID))
@@ -210,15 +251,20 @@ def main():
         else:
             print(f"tier {name}:   0 cells")
 
-    total_hours = sum(r["est_hours"] for r in chosen)
     print()
     print(f"contour      network SNR >= {args.min_snr}")
-    print(f"selected     {len(chosen)} of {len(rows)} cells")
-    print(f"vcpu hours   {total_hours:.0f} total, {total_hours / len(chosen):.2f} mean")
-    for cores in (8, 16, 24, 32):
-        print(f"  on {cores:3d} vCPU: {total_hours / cores:5.1f} h wall clock")
+    for name, group in (("selected", chosen), ("remaining", remaining)):
+        if not group:
+            continue
+        hours = sum(r["est_hours"] for r in group)
+        print(
+            f"{name:12s} {len(group):3d} cells, {hours:5.0f} vcpu hours, "
+            f"{hours / len(group):5.2f} mean, about ${hours * 0.042:.0f}"
+        )
+        for cores in (8, 16, 24, 32):
+            print(f"  on {cores:3d} vCPU: {hours / cores:5.1f} h wall clock")
     print()
-    print(f"wrote {args.out} and {args.cases_out}")
+    print(f"wrote {args.out}, {args.cases_out} and {args.remaining_out}")
 
 
 if __name__ == "__main__":

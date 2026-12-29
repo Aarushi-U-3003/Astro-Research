@@ -3,8 +3,10 @@
 #
 #   ./benchmark/collect.sh <bucket-name> [prefix]
 #
-# The prefix is "benchmark" for the eight-case benchmark and "sweep" for the
-# full run. It must match the PREFIX in the job spec.
+# The prefix must match the PREFIX in the job spec:
+#   benchmark   the eight-case benchmark
+#   sweep       the 74 cells at network SNR >= 8
+#   remaining   the 26 cells below the contour
 set -euo pipefail
 
 BUCKET="${1:?usage: collect.sh <bucket-name> [prefix]}"
@@ -13,12 +15,20 @@ TMP=$(mktemp -d)
 trap 'rm -rf "${TMP}"' EXIT
 
 # How many cases the run should produce, so the table shows progress and not
-# just the cases that happen to have finished.
-if [ "${PREFIX}" = "sweep" ]; then
-  WANT="$(wc -l < benchmark/cases.txt | tr -d ' ')"
-else
-  WANT="$(wc -l < benchmark/cases_benchmark.txt | tr -d ' ')"
-fi
+# just the cases that happen to have finished. An unknown prefix used to fall
+# through to the eight-case benchmark list, which reported "12 of 8 done" for
+# any larger run. Name every prefix instead.
+case "${PREFIX}" in
+  sweep)     CASE_LIST=benchmark/cases.txt ;;
+  remaining) CASE_LIST=benchmark/cases_remaining.txt ;;
+  benchmark) CASE_LIST=benchmark/cases_benchmark.txt ;;
+  *)
+    echo "STOP: unknown prefix '${PREFIX}'." >&2
+    echo "Use one of: sweep, remaining, benchmark." >&2
+    exit 1
+    ;;
+esac
+WANT="$(wc -l < "${CASE_LIST}" | tr -d ' ')"
 
 gcloud storage cp "gs://${BUCKET}/${PREFIX}/results/timing_*.txt" "${TMP}/" 2>/dev/null \
   || { echo "No reports yet in gs://${BUCKET}/${PREFIX}/results/"; exit 1; }
