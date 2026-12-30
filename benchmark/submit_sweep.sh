@@ -82,6 +82,19 @@ HOURS="$(awk -F, -v w="${WANT}" 'NR>1 && $9==w {s+=$8} END {printf "%.0f", s}' \
 COST="$(awk -v h="${HOURS}" 'BEGIN {printf "%.0f", h * 0.042}')"
 WALL="$(awk -v h="${HOURS}" 'BEGIN {printf "%.0f", h / 24}')"
 
+# A smoke run is one real case on one vCPU, so its est_hours IS its wall clock.
+# The banner used to quote a flat $0.13, which was wrong by about 5x: task 0 of
+# the remaining set is a 12.5 hour case. Read the figure out of the same column
+# the full-set estimate uses, and add the boot disk, because a one-vCPU VM runs
+# long enough for 100 GB of pd-balanced to stop being a rounding error.
+#   0.042  US dollars per vCPU hour, on-demand t2d
+#   0.014  US dollars per hour for a 100 GB pd-balanced boot disk
+read -r SM_DL SM_TH < "${CASES}"
+SMOKE_HOURS="$(awk -F, -v d="${SM_DL}" -v t="${SM_TH}" \
+  'NR>1 && ($1+0)==(d+0) && ($2+0)==(t+0) {printf "%.1f", $8}' \
+  benchmark/snr_grid.csv)"
+SMOKE_COST="$(awk -v h="${SMOKE_HOURS:-0}" 'BEGIN {printf "%.2f", h * 0.056}')"
+
 if [ "${SMOKE}" = "1" ]; then
 cat <<EOF
 
@@ -93,9 +106,14 @@ cat <<EOF
   region    ${REGION}
   job       ${JOB}
   cases     1 of ${N_CASES} cells, the first line of ${CASES}
+            dl=${SM_DL} theta=${SM_TH}, about ${SMOKE_HOURS} h on one vCPU
   machine   1 x t2d-standard-1, 1 task at npool=1, on-demand
-  estimate  about \$0.13 if the case runs to the end, about \$0.01 if you
-            cancel once the log says "packages ready"
+  estimate  about \$${SMOKE_COST} if the case runs to the end, about \$0.01 if
+            you cancel once the log says "packages ready"
+
+  The case is real and it is long. The environment check finishes in about
+  two minutes. Everything after that is task 0 of the full run, and its
+  checkpoint carries over, so cancelling early wastes at most 10 minutes.
 
 EOF
 else

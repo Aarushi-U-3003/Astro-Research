@@ -324,6 +324,35 @@ measurement the paper describes cannot happen. **Running them is a completeness 
 a detection claim.** Keep that distinction in the paper. The comment block in `snr_grid.py`
 repeats this next to the code that writes the list.
 
+### 6.5 The smoke run is a 12.5 hour case, not a 2 minute one
+
+A smoke run submits task 0 of `cases_remaining.txt`, which is `116.6667 1.5708` at network
+SNR 7.842. The model estimates 12.5 vCPU hours. The smoke VM is one `t2d-standard-1` at
+`NPOOL=1`, so that figure is also the wall clock. A smoke run that is still going after
+several hours is healthy, not stuck.
+
+Only the first two minutes are a diagnostic. The four lines `uv <version>`, `venv built`,
+`packages ready` and `sampler starts` prove the environment. Everything after that is real
+science on task 0.
+
+The banner used to quote a flat `$0.13` for a smoke run. That was wrong by about 5x. It now
+reads `est_hours` out of `snr_grid.csv` for whichever case is line 1 of the selected list, and
+it adds the boot disk, which stops being a rounding error on a one-vCPU VM:
+
+| Set | Task 0 | Hours | Cost to completion |
+|---|---|---|---|
+| `remaining` | dl 116.7, theta 1.5708 | 12.5 | about $0.70 |
+| `selected` | dl 50.0, theta 0.1745 | 20.8 | about $1.16 |
+
+The smoke work is not thrown away. `RUN_ID` is `t${IDX}_dl${DL%%.*}_th${THETA}_npool${NPOOL}`,
+and a smoke run shares the index, the case, the pool size and the `remaining` prefix with the
+full run. Both therefore resolve to `t0_dl116_th1.57_npool1` and read the same checkpoint
+prefix. Task 0 of the full run resumes whatever the smoke run reached.
+
+**Do not submit the full 26 while a smoke run is still going.** The two would be the same task
+index writing the same checkpoint prefix at the same time. The background loop in
+`run_case.sh` rsyncs every 600 s, so cancel the smoke job first and lose at most 10 minutes.
+
 ---
 
 ## 7. Risks
