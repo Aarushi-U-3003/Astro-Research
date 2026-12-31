@@ -1,0 +1,16 @@
+task_index       4
+run_id           t4_dl166_th0.95_npool1
+dl_mpc           166.6667
+theta_jn_rad     0.9502
+npool            1
+machine_type     t2d-standard-8
+cpu_model        AMD EPYC 7B13
+vcpus_on_vm      1
+mem_total_kb     32875776
+setup_seconds    14
+exit_code        0
+run_seconds      44058
+run_hours        12.24
+vcpu_hours       12.24
+peak_rss_kb      0
+peak_rss_gb      0.00
